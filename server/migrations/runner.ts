@@ -24,6 +24,10 @@ import { migration016 } from "./016_batch_management.js";
 import { migration017 } from "./017_user_phone_and_location.js";
 import { migration018 } from "./018_batch_learning_paths_and_denials.js";
 import { migration019 } from "./019_proctoring_and_answer_persistence.js";
+import { migration020 } from "./020_reconcile_dashboard_learning_columns.js";
+import { migration021 } from "./021_reconcile_enrollment_status.js";
+import { migration022 } from "./022_reconcile_dashboard_enrollment_metrics.js";
+import { migration023 } from "./023_student_project_catalog.js";
 
 export const ALL_MIGRATIONS: Migration[] = [
   migration001,
@@ -44,7 +48,11 @@ export const ALL_MIGRATIONS: Migration[] = [
   migration016,
   migration017,
   migration018,
-  migration019
+  migration019,
+  migration020,
+  migration021,
+  migration022,
+  migration023
 ];
 
 export async function ensureMigrationTable(pool: Pool): Promise<void> {

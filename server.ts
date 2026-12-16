@@ -66,7 +66,8 @@ import { NotificationService } from "./server/services/notification.service.js";
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || "0.0.0.0";
 
 // Security: Helmet HTTP security headers with customized Content-Security-Policy
 app.use(helmet({
@@ -91,7 +92,8 @@ app.use(helmet({
         "https://cdn.jsdelivr.net", 
         "https://cdnjs.cloudflare.com",
         "https://www.youtube.com",
-        "https://s.ytimg.com"
+        "https://s.ytimg.com",
+        "https://static.cloudflareinsights.com"
       ],
       styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdn.jsdelivr.net", "https://cdnjs.cloudflare.com"],
       fontSrc: ["'self'", "https://fonts.gstatic.com", "data:", "https://cdn.jsdelivr.net"],
@@ -161,6 +163,26 @@ app.use(cors({
 
 app.use(express.json());
 
+// Route-level catch blocks may include database/compiler errors in their JSON
+// response. In production, replace every 5xx JSON body with a generic message.
+app.use((req, res, next) => {
+  if (process.env.NODE_ENV !== "production") return next();
+
+  const originalJson = res.json.bind(res);
+  res.json = ((body: unknown) => {
+    const message = body && typeof body === "object" && "error" in body
+      ? String((body as { error: unknown }).error)
+      : "";
+    const looksLikeInternalError = /(ER_[A-Z_]+|SQLSTATE|mysql|sql syntax|unknown column|foreign key|duplicate entry|ECONNREFUSED|ENOENT|EACCES|\.ts:\d+)/i.test(message);
+    if (res.statusCode >= 500 || (res.statusCode >= 400 && looksLikeInternalError)) {
+      return originalJson({ error: "An internal server error occurred." });
+    }
+    return originalJson(body);
+  }) as typeof res.json;
+
+  next();
+});
+
 // Health Check Endpoint
 app.get("/api/health", async (req, res) => {
   try {
@@ -168,6 +190,22 @@ app.get("/api/health", async (req, res) => {
     res.json({ status: "ok", backend: "running", database: "connected", timestamp: new Date().toISOString() });
   } catch (err) {
     sendInternalError(res, "Database connection failure during health check", err);
+  }
+});
+
+// Public catalog of student-built websites and project repositories.
+app.get("/api/public/student-projects", async (_req, res) => {
+  try {
+    const [projects]: any = await pool.query(
+      `SELECT slug, category, title, studentName, description, href, linkType, displayOrder
+       FROM student_projects
+       WHERE status = 'published'
+       ORDER BY category ASC, displayOrder ASC, title ASC`
+    );
+    res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+    return res.json({ projects });
+  } catch (error) {
+    return sendInternalError(res, "Failed to load student project catalog", error);
   }
 });
 
@@ -183,6 +221,17 @@ const otherDir = path.join(assetsDir, "other");
 
 // Legacy storage directory maintained for backward-compatible fallback
 const legacyStorageDir = path.resolve(path.join(process.cwd(), "storage"));
+
+// In production, Vite's hashed application bundles also live under /assets.
+// Serve those first so the user-uploaded assets directory below cannot shadow
+// the built JS/CSS files with its JSON 404 response.
+if (process.env.NODE_ENV === "production") {
+  app.use("/assets", express.static(path.join(process.cwd(), "dist", "assets"), {
+    fallthrough: true,
+    immutable: true,
+    maxAge: "1y",
+  }));
+}
 
 [assetsDir, videosDir, pdfsDir, documentsDir, imagesDir, thumbnailsDir, avatarsDir, otherDir].forEach(dir => {
   if (!fs.existsSync(dir)) {
@@ -9117,12 +9166,14 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  app.listen(PORT, HOST, () => {
     console.log(`Server is booted and listening on http://localhost:${PORT}`);
-    const lanAddresses = Object.values(os.networkInterfaces())
-      .flatMap((interfaces) => interfaces || [])
-      .filter((address) => !address.internal && address.family === "IPv4")
-      .map((address) => `http://${address.address}:${PORT}`);
+    const lanAddresses = HOST === "0.0.0.0"
+      ? Object.values(os.networkInterfaces())
+          .flatMap((interfaces) => interfaces || [])
+          .filter((address) => !address.internal && address.family === "IPv4")
+          .map((address) => `http://${address.address}:${PORT}`)
+      : [];
     if (lanAddresses.length > 0) {
       console.log(`Open from another PC on the same network: ${lanAddresses.join(" | ")}`);
     }
